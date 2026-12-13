@@ -291,7 +291,9 @@ button { color: inherit; }
 .pet-chat-card .messages { padding: 8px; gap: 7px; }
 .pet-chat-card .message-bubble { font-size: 10px; padding: 7px 9px; }
 .pet-chat-card .composer { flex-basis: 42px; height: 42px; }
-.pet-chat-card .chat-footer { height: 25px; flex-basis: 25px; }
+.pet-chat-card .chat-footer { height: 30px; flex-basis: 30px; color: #cec7ea; font-size: 10px; }
+.stop-response { color: #ffb1bf; background: rgba(236,111,145,.16); border-radius: 8px; }
+.settings-form input[type=range] { accent-color: #ab97ff; }
 .pet-apps-menu {
   position: absolute;
   z-index: 13;
@@ -321,7 +323,7 @@ button { color: inherit; }
   font-size: 9px;
 }
 .pet-app-grid button:hover { background: rgba(150, 128, 255, .18); }
-.pet-shell .modal-backdrop { border-radius: 0; }
+.pet-shell .modal-backdrop { border-radius: 0; z-index: 40; -webkit-app-region: no-drag; }
 .pet-shell .settings-modal { width: 100%; }
 .pet-shell .settings-bottom p { font-size: 10px; }
 

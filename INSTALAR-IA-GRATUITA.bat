@@ -15,15 +15,25 @@ if errorlevel 1 (
   winget install --id Ollama.Ollama -e
   if errorlevel 1 goto manual
   echo.
-  echo Ollama instalado. Feche nesta janela, abra o Ollama pelo menu Iniciar,
+  echo Ollama instalado. Feche esta janela, abra o Ollama pelo menu Iniciar,
   echo depois execute este arquivo novamente para baixar o modelo.
   pause
   exit /b 0
 )
-echo Ollama encontrado. Baixando o modelo gratuito Qwen 3.5 2B...
-echo O download tem alguns GB e so pricisa ser feito uma vez.
+echo Escolha o modelo local da Aurora:
+echo [1] Qwen 3.5 2B - leve, ideal para comecar
+echo [2] Qwen 3.5 4B - melhor qualidade, usa mais memoria
+echo [3] Qwen 3.5 9B - para computadores com mais memoria
 echo.
-ollama pull qwen3.5:2b
+choice /C 123 /T 15 /D 1 /M "Qual baixar? Em 15 segundos sera escolhido o 2B"
+if errorlevel 4 exit /b 1
+if not errorlevel 1 exit /b 1
+set "OPCAO=%errorlevel%"
+set "MODELO=qwen3.5:2b"
+if "%OPCAO%"=="2" set "MODELO=qwen3.5:4b"
+if "%OPCAO%"=="3" set "MODELO=qwen3.5:9b"
+echo Baixando %MODELO%. O download tem alguns GB.
+ollama pull %MODELO%
 if errorlevel 1 (
   echo.
   echo Nao consegui baixar o modelo. Confira sua internet e tente novamente.
@@ -31,7 +41,7 @@ if errorlevel 1 (
   exit /b 1
 )
 echo.
-echo Tudo pronto! Abra ou reinicie a Aurora para conversar localmente.
+echo Tudo pronto! Abra a Aurora e selecione %MODELO% em Configuracoes.
 pause
 exit /b 0
 
