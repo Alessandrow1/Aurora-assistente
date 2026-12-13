@@ -13,7 +13,8 @@ contextBridge.exposeInMainWorld('aurora', {
     return ipcRenderer.invoke('aurora:chat', { ...payload, requestId })
       .finally(() => ipcRenderer.removeListener('aurora:chat-chunk', listener));
   },
-  speak: (text) => ipcRenderer.invoke('aurora:speak', text),
+  cancelChat: () => ipcRenderer.send('aurora:cancel-chat'),
+  speak: (payload) => ipcRenderer.invoke('aurora:speak', payload),
   captureScreen: () => ipcRenderer.invoke('aurora:capture-screen'),
   openApp: (appId) => ipcRenderer.invoke('aurora:open-app', appId),
   openFolder: (folderId) => ipcRenderer.invoke('aurora:open-folder', folderId),

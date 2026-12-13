@@ -1,4 +1,7 @@
 import { FormEvent, useEffect, useRef, useState } from 'react';
+import { quickIntent, screenIntent } from './intent';
+import { readVoice, startSpeech, voices, type VoiceSettings } from './speech';
+import { useMicrophone } from './useMicrophone';
 import Avatar3D from './components/Avatar3D';
 
 type Message = { role: 'user' | 'assistant'; content: string };
@@ -16,7 +19,7 @@ type AppConfig = {
 
 const greeting: Message = {
   role: 'assistant',
-  content: 'Oi! Eu sou a Aurora. ✨ Minha inteligência roda no seu próprio computador, sem assinatura nem API paga. Instale o Ollama e baixe meu modelo local para conversarmos.',
+  content: 'Oi, eu sou a Aurora! Como você tá?',
 };
 
 export default function App() {
@@ -38,22 +41,22 @@ export default function App() {
   const [thinking, setThinking] = useState(false);
   const [speaking, setSpeaking] = useState(false);
   const [laughing, setLaughing] = useState(false);
-  const [listening, setListening] = useState(false);
-  const [voiceMode, setVoiceMode] = useState(false);
-  const [autoSpeak, setAutoSpeak] = useState(true);
+  const [voice, setVoice] = useState(readVoice);
+  const [draftVoice, setDraftVoice] = useState(voice);
+  const [speechBusy, setSpeechBusy] = useState(false);
+  const [deepThinking, setDeepThinking] = useState(false);
+  const [autoSpeak, setAutoSpeak] = useState(() => localStorage.getItem('aurora.autoSpeak') !== 'off');
   const [notice, setNotice] = useState('');
   const [version, setVersion] = useState('0.4.0');
   const listRef = useRef<HTMLDivElement>(null);
-  const recognitionRef = useRef<any>(null);
-  const recognitionRestartRef = useRef<number | null>(null);
-  const voiceModeRef = useRef(false);
+  const speechRef = useRef<ReturnType<typeof startSpeech> | null>(null);
+  const turn = useRef(0);
   const thinkingRef = useRef(false);
-  const pendingVoiceRef = useRef<string[]>([]);
-  const sendMessageRef = useRef<(rawText: string) => Promise<void>>(async () => undefined);
-  const audioRef = useRef<HTMLAudioElement | null>(null);
-  thinkingRef.current = thinking;
+  const historyRef = useRef<Message[]>([]);
 
   useEffect(() => {
+    // Chromium loads installed voices asynchronously on first access.
+    window.speechSynthesis?.getVoices();
     window.aurora.getConfig()
       .then((data) => {
         setConfig(data);
@@ -63,14 +66,9 @@ export default function App() {
     window.aurora.version().then(setVersion).catch(() => undefined);
 
     return () => {
-      voiceModeRef.current = false;
-      if (recognitionRestartRef.current !== null) {
-        window.clearTimeout(recognitionRestartRef.current);
-        recognitionRestartRef.current = null;
-      }
-      audioRef.current?.pause();
-      window.speechSynthesis?.cancel();
-      recognitionRef.current?.abort?.();
+      turn.current++;
+      speechRef.current?.cancel();
+      if (thinkingRef.current) window.aurora.cancelChat();
     };
   }, []);
 
@@ -84,105 +82,89 @@ export default function App() {
     return () => window.clearTimeout(timeout);
   }, [laughing]);
 
-  const speak = async (text: string) => {
-    if (/(?:\bkkkk+\b|\bhaha+\b|\bhehe+\b|\brsrs+\b|😂|🤣)/i.test(text)) setLaughing(true);
-    audioRef.current?.pause();
-    audioRef.current = null;
-    window.speechSynthesis?.cancel();
-    setSpeaking(true);
-
-    try {
-      const result = await window.aurora.speak(text);
-      if (!result?.audioBase64) throw new Error('A voz neural não retornou áudio.');
-
-      const audio = new Audio('data:audio/mpeg;base64,' + result.audioBase64);
-      audioRef.current = audio;
-      audio.onended = () => {
-        setSpeaking(false);
-        audioRef.current = null;
-      };
-      audio.onerror = () => {
-        setSpeaking(false);
-        audioRef.current = null;
-        setNotice('O áudio neural não pôde ser reproduzido.');
-      };
-      await audio.play();
-    } catch (error) {
-      audioRef.current?.pause();
-      audioRef.current = null;
-
-      // Fallback local: mantém a Aurora falando mesmo quando o serviço neural falha.
-      try {
-        if (!('speechSynthesis' in window)) throw error;
-        const synth = window.speechSynthesis;
-        const utterance = new SpeechSynthesisUtterance(text);
-        const voices = synth.getVoices();
-        const portugueseVoice = voices.find((voice) => /^pt-BR$/i.test(voice.lang))
-          || voices.find((voice) => /^pt(-|_)/i.test(voice.lang));
-        utterance.lang = 'pt-BR';
-        if (portugueseVoice) utterance.voice = portugueseVoice;
-        utterance.rate = 1;
-        utterance.pitch = 1.04;
-        utterance.onend = () => setSpeaking(false);
-        utterance.onerror = () => setSpeaking(false);
-        setNotice('A voz neural está indisponível. Estou usando temporariamente a voz instalada no Windows.');
-        synth.cancel();
-        synth.speak(utterance);
-      } catch (fallbackError) {
-        setSpeaking(false);
-        const neuralDetail = error instanceof Error ? error.message : String(error);
-        const fallbackDetail = fallbackError instanceof Error ? fallbackError.message : String(fallbackError);
-        setNotice('Não consegui gerar áudio. Voz neural: ' + neuralDetail.slice(0, 150) + '. Voz do Windows: ' + fallbackDetail.slice(0, 100));
-      }
-    }
+  const stopSpeech = () => {
+    speechRef.current?.cancel();
+    speechRef.current = null;
+    setSpeechBusy(false);
+    setSpeaking(false);
   };
 
-  const sendMessage = async (rawText: string) => {
-    const text = rawText.trim();
-    if (!text || thinkingRef.current) return;
+  const beginSpeech = (settings: VoiceSettings) => {
+    stopSpeech();
+    setSpeechBusy(true);
+    const speech = startSpeech(settings, {
+      speaking: setSpeaking,
+      notice: setNotice,
+      done: stopSpeech,
+    });
+    speechRef.current = speech;
+    return speech;
+  };
 
+  const interrupt = () => {
+    stopSpeech();
+    setLaughing(false);
+    if (!thinkingRef.current) return;
+    turn.current++;
+    window.aurora.cancelChat();
+    thinkingRef.current = false;
+    setThinking(false);
+    setMessages(current => current.filter(message => message.content));
+  };
+
+  const sendMessage = async (rawText: string, fromMic = false, analyze = false) => {
+    const text = rawText.trim();
+    if (!text || thinkingRef.current || pendingAction || actionRunning) return;
+    const id = ++turn.current;
     thinkingRef.current = true;
     setNotice('');
-    audioRef.current?.pause();
-    audioRef.current = null;
-    window.speechSynthesis?.cancel();
-    setSpeaking(false);
-
-    const history = messages
-      .filter((message) => message.content !== greeting.content)
-      .slice(-6);
-
-    setMessages((current) => [...current, { role: 'user', content: text }]);
-    setInput('');
     setThinking(true);
+    const question: Message = { role: 'user', content: text };
+    setMessages(current => [...current, question]);
+    if (!fromMic && !analyze) setInput('');
 
+    if (!autoSpeak) stopSpeech();
+    const speech = autoSpeak ? beginSpeech(voice) : null;
+    const finish = (content: string) => {
+      const reply: Message = { role: 'assistant', content };
+      historyRef.current = [...historyRef.current, question, reply].slice(-20);
+      setMessages(current => current.at(-1)?.role === 'assistant'
+        ? [...current.slice(0, -1), reply] : [...current, reply]);
+      speech?.update(content, true);
+    };
     try {
-      const quickReply = await runQuickCommand(text);
+      const quickReply = analyze ? null : await runQuickCommand(text);
+      if (id !== turn.current) return;
       if (quickReply) {
-        setMessages((current) => [...current, { role: 'assistant', content: quickReply }]);
-        if (autoSpeak) void speak(quickReply);
+        finish(quickReply);
         return;
       }
 
-      const asksForComputerAction = /\b(clique|clica|digite|escreva|pressione|aperte|selecione|marque|preencha|role|rolar|pagine|desça|suba|scroll|copie|cole|analise|analisa|olhe|olha|veja|observe|resolva|arrume|configure|configurar|explique|identifique|ajuda|ajude|corrija|conserte|feche|fechar|print|captura)\b/i.test(text);
-      const capture = asksForComputerAction ? await window.aurora.captureScreen() : null;
-      const computerPrompt = capture
-        ? `${text}\n\nEstou fornecendo uma captura atual do desktop. Analise-a e, se puder cumprir exatamente o pedido, retorne um único bloco [AURORA_ACTION]{JSON}[/AURORA_ACTION] com coordenadas relativas à imagem ou texto/atalho solicitado. Tipos aceitos: click com x/y, scroll com x/y/delta (-1200 a 1200; positivo desce, negativo sobe), type com text, key com key. Use apenas uma ação por vez. Se não conseguir identificar o alvo com clareza, não sugira ação.`
-        : text;
-
-      setMessages((current) => [...current, { role: 'assistant', content: '' }]);
-      const response = await window.aurora.chat({ message: computerPrompt, history, ...(capture ? { imageBase64: capture.imageBase64 } : {}) }, (chunk) => {
-        setMessages((current) => {
-          const updated = [...current];
-          const last = updated[updated.length - 1];
-          if (last?.role === 'assistant') updated[updated.length - 1] = { ...last, content: last.content + chunk };
-          return updated;
-        });
+      const intent = analyze ? 'view' : screenIntent(text);
+      const capture = intent ? await window.aurora.captureScreen() : null;
+      if (id !== turn.current) return;
+      const prompt = analyze ? 'Descreva o que está visível na tela. Se houver um erro, identifique a mensagem e sugira como resolver.' : text;
+      let streamed = '';
+      setMessages(current => [...current, { role: 'assistant', content: '' }]);
+      const response = await window.aurora.chat({
+        message: capture ? prompt + ` (Imagem de ${capture.width} por ${capture.height} pixels.)` : prompt,
+        history: historyRef.current, voice: fromMic || autoSpeak, think: deepThinking, allowAction: intent === 'action',
+        imageBase64: capture?.imageBase64,
+      }, (chunk) => {
+        if (id !== turn.current) return;
+        streamed += chunk;
+        const visible = streamed.split(/\[AURORA_ACTION\]/i, 1)[0];
+        setMessages(current => [...current.slice(0, -1), { role: 'assistant', content: visible }]);
+        speech?.update(visible);
       });
-      let answer = response.text?.trim() || 'Não consegui responder agora.';
-      if (/(?:\bkkkk+\b|\bhaha+\b|\bhehe+\b|\brsrs+\b|😂|🤣)/i.test(text + ' ' + answer)) setLaughing(true);
+      if (id !== turn.current) return;
+      let answer = response.text.trim();
+      if (response.truncated) setNotice('A resposta atingiu o limite do modelo. Peça para continuar.');
+      else if (response.fallback) setNotice('O raciocínio excedeu o limite. Usei o modo rápido nesta resposta.');
+      if (/(?:\bkkkk+\b|\bhaha+\b|\bhehe+\b|\brsrs+\b|😂|🤣)/i.test(answer)) setLaughing(true);
       const actionMatch = answer.match(/\[AURORA_ACTION\]\s*(\{[\s\S]*?\})\s*\[\/AURORA_ACTION\]/i);
-      if (actionMatch) {
+      answer = answer.split(/\[AURORA_ACTION\]/i, 1)[0].trim();
+      if (actionMatch && intent === 'action' && capture && !response.truncated) {
         try {
           const candidate = JSON.parse(actionMatch[1]);
           let safeAction: PendingAction | null = null;
@@ -205,52 +187,39 @@ export default function App() {
           if (safeAction) {
             setPendingAction(safeAction);
             setChatOpen(true);
-            answer = answer.replace(actionMatch[0], '').trim() + '\n\nPosso executar essa ação? Confira e confirme na janelinha.';
+            answer = (answer + '\n\nPosso executar essa ação? Confira antes de confirmar.').trim();
           }
-        } catch {
-          answer = answer.replace(actionMatch[0], '').trim();
-        }
+        } catch { /* Ignore malformed action data. */ }
       }
-      setMessages((current) => {
-        const updated = [...current];
-        const last = updated[updated.length - 1];
-        if (last?.role === 'assistant') updated[updated.length - 1] = { ...last, content: answer };
-        else updated.push({ role: 'assistant', content: answer });
-        return updated;
-      });
-      if (autoSpeak) void speak(answer);
+      finish(answer || 'Não consegui identificar a ação com segurança.');
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : 'Ocorreu um erro ao conversar com a IA.');
+      if (id !== turn.current) return;
+      stopSpeech();
+      setMessages(current => current.filter(message => message.content));
+      setNotice(error instanceof Error ? error.message : 'Não consegui responder agora.');
     } finally {
-      thinkingRef.current = false;
-      setThinking(false);
+      if (id === turn.current) {
+        thinkingRef.current = false;
+        setThinking(false);
+      }
     }
   };
 
-  sendMessageRef.current = sendMessage;
-
-  useEffect(() => {
-    if (!thinking && pendingVoiceRef.current.length > 0) {
-      const nextTranscript = pendingVoiceRef.current.shift();
-      if (nextTranscript) void sendMessageRef.current(nextTranscript);
-    }
-  }, [thinking]);
+  const micPaused = thinking || speechBusy || Boolean(pendingAction) || settingsOpen;
+  const { enabled: voiceMode, listening, setEnabled } = useMicrophone(
+    micPaused, text => void sendMessage(text, true), setNotice,
+  );
 
   const runQuickCommand = async (rawText: string): Promise<string | null> => {
-    const text = rawText.toLocaleLowerCase('pt-BR').normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-    const youtubeQuery = text.match(/(?:pesquise|procure|busque)\s+(?:no youtube|no youtube por)\s+(.+)/i);
-    if (youtubeQuery?.[1]?.trim()) {
-      const query = youtubeQuery[1].trim();
-      await window.aurora.openUrl('https://www.youtube.com/results?search_query=' + encodeURIComponent(query));
-      return `Procurei “${query}” no YouTube. Espero que seja algo bom, hein. 😏`;
+    const intent = quickIntent(rawText);
+    if (!intent) return null;
+    if (intent.kind === 'clock') return intent.answer;
+    if (intent.kind === 'search') {
+      const url = intent.youtube ? 'https://www.youtube.com/results?search_query=' : 'https://www.google.com/search?q=';
+      await window.aurora.openUrl(url + encodeURIComponent(intent.query));
+      return `Abri a busca por “${intent.query}” no ${intent.youtube ? 'YouTube' : 'Google'}.`;
     }
-    const searchMatch = text.match(/(?:pesquise|pesquisar|procure|buscar|busque)\s+(?:na internet|no google|por)?\s*(.+)/i);
-    if (searchMatch?.[1]?.trim()) {
-      const query = searchMatch[1].trim();
-      await window.aurora.openUrl('https://www.google.com/search?q=' + encodeURIComponent(query));
-      return `Pesquisei por “${query}” no Google. Até que enfim uma pergunta interessante. 😏`;
-    }
-    if (!/(\babra\b|\babre\b|\babrir\b|\binicie\b|\biniciar\b|\bexecute\b|\bexecuta\b|\bmostra\b|\babre\b)/.test(text)) return null;
+    const text = intent.target;
 
     const apps = [
       { id: 'calculator', names: ['calculadora'], label: 'Calculadora' },
@@ -271,68 +240,34 @@ export default function App() {
       { id: 'videos', names: ['videos', 'pasta de videos'], label: 'Vídeos' },
     ];
 
-    const appMatch = apps.find((item) => item.names.some((name) => text.includes(name)));
+    const appMatch = apps.find((item) => item.names.some((name) => text === name));
     if (appMatch) {
       await window.aurora.openApp(appMatch.id);
-      return `Abri o ${appMatch.label} para você! ✨`;
+      const article = ['calculator', 'snippingtool', 'camera'].includes(appMatch.id) ? 'a' : appMatch.id === 'settings' ? 'as' : 'o';
+      return `Abri ${article} ${appMatch.label}.`;
     }
 
-    const folderMatch = folders.find((item) => item.names.some((name) => text.includes(name)));
+    const folderMatch = folders.find((item) => item.names.some((name) => text === name));
     if (folderMatch) {
       await window.aurora.openFolder(folderMatch.id);
-      return `Aqui está sua pasta ${folderMatch.label}. ✨`;
+      return `Aqui está a pasta ${folderMatch.label}.`;
     }
 
-    if (text.includes('youtube')) {
+    if (text === 'youtube') {
       await window.aurora.openUrl('https://www.youtube.com');
-      return 'Abri o YouTube para você! ✨';
+      return 'Abri o YouTube.';
     }
-    if (text.includes('google') || text.includes('navegador') || text.includes('chrome') || text.includes('edge')) {
+    if (['google', 'navegador', 'chrome', 'edge'].includes(text)) {
       await window.aurora.openUrl('https://www.google.com');
-      return 'Abri seu navegador com o Google. Não me agradeça toda hora. 😌';
+      return 'Abri o Google no navegador.';
     }
     return null;
   };
 
-  const analyzeScreen = async () => {
-    const prompt = 'Analise a captura da minha tela. Descreva o que está visível e me ajude com o que eu estiver fazendo. Se houver erro, identifique a mensagem e sugira como resolver. Não afirme que clicou ou alterou nada: apenas observe e oriente.';
+  const analyzeScreen = () => {
     setChatOpen(true);
     setAppsOpen(false);
-    setNotice('Capturando a tela para análise local…');
-    setMessages((current) => [...current, { role: 'user', content: 'Aurora, veja minha tela e me diga o que está acontecendo.' }]);
-    setThinking(true);
-    try {
-      const capture = await window.aurora.captureScreen();
-      const history = messages.filter((message) => message.content !== greeting.content).slice(-6);
-      setMessages((current) => [...current, { role: 'assistant', content: '' }]);
-      const response = await window.aurora.chat({
-        message: `${prompt} A imagem tem ${capture.width} por ${capture.height} pixels.`,
-        history,
-        imageBase64: capture.imageBase64,
-      }, (chunk) => {
-        setMessages((current) => {
-          const updated = [...current];
-          const last = updated[updated.length - 1];
-          if (last?.role === 'assistant') updated[updated.length - 1] = { ...last, content: last.content + chunk };
-          return updated;
-        });
-      });
-      const answer = response.text?.trim() || 'Não consegui interpretar essa captura.';
-      if (/(?:\bkkkk+\b|\bhaha+\b|\bhehe+\b|\brsrs+\b|😂|🤣)/i.test(answer)) setLaughing(true);
-      setMessages((current) => {
-        const updated = [...current];
-        const last = updated[updated.length - 1];
-        if (last?.role === 'assistant') updated[updated.length - 1] = { ...last, content: answer };
-        else updated.push({ role: 'assistant', content: answer });
-        return updated;
-      });
-      setNotice('Captura analisada localmente pelo Ollama.');
-      if (autoSpeak) void speak(answer);
-    } catch (error) {
-      setNotice(error instanceof Error ? error.message : 'Não consegui analisar a tela.');
-    } finally {
-      setThinking(false);
-    }
+    void sendMessage('Aurora, veja minha tela e me diga o que está acontecendo.', false, true);
   };
 
   const onSubmit = (event: FormEvent) => {
@@ -346,7 +281,12 @@ export default function App() {
     try {
       const result = await window.aurora.executeAction(pendingAction);
       const confirmation = result.description || 'Ação executada.';
-      setMessages((current) => [...current, { role: 'assistant', content: `Prontinho! ${confirmation}. ✨` }]);
+      const last = historyRef.current.at(-1);
+      if (last?.role === 'assistant') {
+        const content = last.content + ' Ação confirmada e executada. ' + confirmation;
+        historyRef.current = [...historyRef.current.slice(0, -1), { role: 'assistant', content }];
+      }
+      setMessages(current => [...current, { role: 'assistant', content: confirmation }]);
       setNotice('Ação confirmada e executada.');
     } catch (error) {
       setNotice(error instanceof Error ? error.message : 'Não consegui executar essa ação.');
@@ -356,109 +296,9 @@ export default function App() {
     }
   };
 
-  const stopVoiceMode = () => {
-    voiceModeRef.current = false;
-    setVoiceMode(false);
-    if (recognitionRestartRef.current !== null) {
-      window.clearTimeout(recognitionRestartRef.current);
-      recognitionRestartRef.current = null;
-    }
-    const recognition = recognitionRef.current;
-    recognitionRef.current = null;
-    recognition?.abort?.();
-    setListening(false);
-    setNotice('Conversa por voz desativada. O microfone foi liberado.');
-  };
-
   const startListening = () => {
-    if (voiceModeRef.current) {
-      stopVoiceMode();
-      return;
-    }
-
-    const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!Recognition) {
-      setNotice('O reconhecimento contínuo não está disponível nesta instalação do Electron.');
-      return;
-    }
-
-    voiceModeRef.current = true;
-    setVoiceMode(true);
-    setNotice('Conversa contínua ativada. O microfone ficará ligado até você tocar novamente no botão.');
-
-    let startRecognitionSession: () => void;
-    const scheduleRestart = (delay = 850) => {
-      if (!voiceModeRef.current || recognitionRestartRef.current !== null) return;
-      recognitionRestartRef.current = window.setTimeout(() => {
-        recognitionRestartRef.current = null;
-        startRecognitionSession();
-      }, delay);
-    };
-
-    startRecognitionSession = () => {
-      if (!voiceModeRef.current) return;
-      const recognition = new Recognition();
-      recognition.lang = 'pt-BR';
-      recognition.interimResults = false;
-      recognition.continuous = true;
-      recognition.maxAlternatives = 1;
-
-      recognition.onstart = () => setListening(true);
-      recognition.onresult = (event: any) => {
-        if (!voiceModeRef.current) return;
-        const phrases: string[] = [];
-        for (let index = event.resultIndex ?? 0; index < event.results.length; index += 1) {
-          const result = event.results[index];
-          const phrase = result?.[0]?.transcript?.trim();
-          if (result?.isFinal && phrase) phrases.push(phrase);
-        }
-        const transcript = phrases.join(' ').replace(/\s+/g, ' ').trim();
-        if (!transcript) return;
-
-        // A fala reconhecida do usuário interrompe a voz atual da Aurora.
-        audioRef.current?.pause();
-        audioRef.current = null;
-        window.speechSynthesis?.cancel();
-        setSpeaking(false);
-        setNotice('');
-
-        if (thinkingRef.current) {
-          pendingVoiceRef.current.push(transcript);
-          setNotice('Recebi sua fala. Vou responder assim que terminar a resposta atual.');
-        } else {
-          void sendMessageRef.current(transcript);
-        }
-      };
-      recognition.onerror = (event: any) => {
-        setListening(false);
-        if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
-          voiceModeRef.current = false;
-          setVoiceMode(false);
-          setNotice('O acesso ao microfone foi bloqueado. Libere a permissão de microfone no Windows.');
-        } else if (event.error === 'audio-capture') {
-          voiceModeRef.current = false;
-          setVoiceMode(false);
-          setNotice('Não encontrei um microfone ativo. Confira o dispositivo de entrada do Windows.');
-        } else if (event.error && !['no-speech', 'aborted', 'network'].includes(event.error)) {
-          setNotice('O reconhecimento de voz encontrou um erro: ' + event.error);
-        }
-      };
-      recognition.onend = () => {
-        setListening(false);
-        if (recognitionRef.current === recognition) recognitionRef.current = null;
-        if (voiceModeRef.current) scheduleRestart();
-      };
-
-      recognitionRef.current = recognition;
-      try {
-        recognition.start();
-      } catch {
-        if (recognitionRef.current === recognition) recognitionRef.current = null;
-        scheduleRestart(1400);
-      }
-    };
-
-    startRecognitionSession();
+    setEnabled(!voiceMode);
+    setNotice('');
   };
 
   const saveSettings = async (event: FormEvent) => {
@@ -467,13 +307,15 @@ export default function App() {
     setNotice('');
     try {
       const updated = await window.aurora.saveSettings({ model });
+      localStorage.setItem('aurora.voice', JSON.stringify(draftVoice));
+      setVoice(draftVoice);
       const status = await window.aurora.checkOllama();
       setConfig({ ...status, model: updated.model });
       setModel(updated.model);
       setSettingsOpen(false);
       setNotice(status.modelInstalled
-        ? 'Modelo local selecionado. Podemos conversar! ✨'
-        : 'Preferência salva. Baixe o modelo pelo instalador gratuito.');
+        ? 'Configurações salvas.'
+        : `Para instalar, execute ollama pull ${updated.model} no terminal.`);
     } catch (error) {
       setNotice(error instanceof Error ? error.message : 'Não consegui salvar as configurações.');
     } finally {
@@ -482,39 +324,41 @@ export default function App() {
   };
 
   const clearConversation = () => {
-    audioRef.current?.pause();
-    audioRef.current = null;
-    window.speechSynthesis?.cancel();
-    setSpeaking(false);
+    interrupt();
+    setEnabled(false);
+    setPendingAction(null);
+    historyRef.current = [];
     setMessages([greeting]);
     setNotice('Conversa limpa. Podemos começar de novo!');
   };
 
   const connected = config.ollamaAvailable && config.modelInstalled;
 
-  const lastAssistantMessage = [...messages].reverse().find((message) => message.role === 'assistant')?.content || 'Oi! Clique em conversar para falar comigo.';
+  const lastAssistantMessage = [...messages].reverse().find((message) => message.role === 'assistant')?.content || (thinking ? 'Pensando…' : greeting.content);
 
   return (
     <main className="desktop-shell pet-shell">
       <div className="pet-avatar-wrap" title="Arraste a Aurora para mudar sua posição">
-        <Avatar3D speaking={speaking} thinking={thinking} laughing={laughing} />
+        <Avatar3D speaking={speaking} thinking={thinking && !speaking} laughing={laughing} />
       </div>
 
       <div className="pet-status">
         <span className={'status-dot ' + (connected ? 'online' : '')} />
-        {thinking ? 'Pensando…' : laughing ? 'Rindo…' : speaking ? 'Falando…' : connected ? 'Aurora está aqui' : 'Configure minha IA'}
+        {speaking ? 'Falando…' : thinking ? 'Pensando…' : listening ? 'Ouvindo…' : speechBusy ? 'Preparando voz…' : connected ? 'Aurora está aqui' : 'Configure minha IA'}
         <span className="pet-version">v{version}</span>
       </div>
 
       <div className="pet-bubble" title={lastAssistantMessage}>
-        {thinking ? 'Hmm… deixa eu pensar um pouquinho!' : laughing ? 'Hahaha! Essa foi boa! 🤭' : speaking ? 'Estou falando com você 💗' : lastAssistantMessage}
+        {lastAssistantMessage}
       </div>
 
       <div className="pet-toolbar">
         <button className={'pet-action ' + (chatOpen ? 'selected' : '')} onClick={() => { setChatOpen(!chatOpen); setAppsOpen(false); }} title="Conversar com Aurora">💬</button>
-        <button className="pet-action" onClick={() => void analyzeScreen()} title="Analisar o que está na tela">👁</button>
+        {thinking || speechBusy
+          ? <button className="pet-action stop-response" onClick={interrupt} title="Parar resposta" aria-label="Parar resposta">■</button>
+          : <button className="pet-action" onClick={analyzeScreen} title="Analisar o que está na tela">👁</button>}
         <button className={'pet-action ' + (appsOpen ? 'selected' : '')} onClick={() => { setAppsOpen(!appsOpen); setChatOpen(false); }} title="Abrir aplicativos e pastas">▦</button>
-        <button className="pet-action" onClick={() => setSettingsOpen(true)} title="Configurações">⚙</button>
+        <button className="pet-action" onClick={() => { setNotice(''); setDraftVoice(voice); setModel(config.model); setSettingsOpen(true); }} title="Configurações">⚙</button>
         <button className="pet-action" onClick={() => window.aurora.minimize()} title="Minimizar">—</button>
         <button className="pet-action pet-close" onClick={() => window.aurora.close()} title="Fechar Aurora">×</button>
       </div>
@@ -572,19 +416,20 @@ export default function App() {
           <div className="chat-heading">
             <div>
               <span className="chat-title">Conversa com Aurora</span>
-              <span className="chat-subtitle">{voiceMode ? 'Conversa contínua ativa · pode falar naturalmente' : 'Pode pedir para eu abrir programas e pastas'}</span>
+              <span className="chat-subtitle">{voiceMode ? 'Use Parar para falar antes de eu terminar' : 'Pode pedir para eu abrir programas e pastas'}</span>
             </div>
-            <button className="text-button" onClick={clearConversation} title="Limpar conversa">Limpar</button>
+            {(thinking || speechBusy) && <button className="text-button stop-response" onClick={interrupt}>■ Parar</button>}
+            <button className="text-button" onClick={clearConversation} disabled={actionRunning} title="Limpar conversa">Limpar</button>
           </div>
 
           <div className="messages" ref={listRef}>
-            {messages.map((message, index) => (
+            {messages.map((message, index) => message.content && (
               <div className={'message-row ' + message.role} key={index + '-' + message.role}>
                 {message.role === 'assistant' && <div className="message-avatar">✦</div>}
                 <div className="message-bubble">{message.content}</div>
               </div>
             ))}
-            {thinking && (
+            {thinking && (messages.at(-1)?.role === 'user' || !messages.at(-1)?.content) && (
               <div className="message-row assistant">
                 <div className="message-avatar">✦</div>
                 <div className="message-bubble thinking-bubble"><i /><i /><i /></div>
@@ -603,7 +448,6 @@ export default function App() {
               onMouseDown={(event) => event.stopPropagation()}
               placeholder="Digite sua mensagem aqui…"
               aria-label="Mensagem para Aurora"
-              disabled={thinking}
             />
             <button
               className={'mic-button ' + (voiceMode ? 'listening' : '')}
@@ -617,14 +461,22 @@ export default function App() {
           </form>
 
           <div className="chat-footer">
-            <span className={'voice-mode-status ' + (voiceMode ? 'active' : '')}>
-              <i /> {voiceMode ? (listening ? 'Microfone ativo' : 'Reconectando microfone…') : 'Microfone desligado'}
+            <span className={'voice-mode-status ' + (listening ? 'active' : '')}>
+              <i /> {voiceMode ? (micPaused ? 'Mic pausado' : listening ? 'Ouvindo' : 'Conectando…') : 'Mic desligado'}
             </span>
             <label className="speak-toggle">
-              <input type="checkbox" checked={autoSpeak} onChange={(event) => setAutoSpeak(event.target.checked)} />
+              <input type="checkbox" checked={autoSpeak} onChange={(event) => {
+                const enabled = event.target.checked;
+                setAutoSpeak(enabled);
+                if (!enabled) stopSpeech();
+                localStorage.setItem('aurora.autoSpeak', enabled ? 'on' : 'off');
+              }} />
               <span>Fala automática</span>
             </label>
-            <button className="text-button" onClick={() => void analyzeScreen()} title="Capturar e analisar a tela">Analisar tela</button>
+            <label className="speak-toggle" title="Dá mais tempo ao modelo para resolver tarefas difíceis. A resposta pode demorar.">
+              <input type="checkbox" checked={deepThinking} onChange={(event) => setDeepThinking(event.target.checked)} />
+              <span>Pensar mais</span>
+            </label>
           </div>
         </section>
       )}
@@ -659,7 +511,7 @@ export default function App() {
                 <option value="qwen3.5:4b">Qwen 3.5 4B — melhor qualidade, exige mais memória</option>
                 <option value="qwen3.5:9b">Qwen 3.5 9B — mais pesado, PC mais forte</option>
               </select>
-              <p className="field-help">Modelos maiores podem demorar mais para responder. Para começar, mantenha o 2B.</p>
+              <p className="field-help">O 2B é mais leve. Para conversas mais complexas, experimente o 4B ou o 9B se tiver memória suficiente.</p>
 
               <div className="secure-note">
                 <span>{config.ollamaAvailable ? '✓' : '!'}</span>
@@ -670,26 +522,40 @@ export default function App() {
                 </span>
               </div>
 
+              <label className="field-label" htmlFor="voice">Voz em português do Brasil</label>
+              <select id="voice" className="settings-input" value={draftVoice.voice}
+                onChange={event => setDraftVoice({ ...draftVoice, voice: event.target.value as VoiceSettings['voice'] })}>
+                {Object.entries(voices).map(([id, label]) => <option value={id} key={id}>{label}</option>)}
+              </select>
+              <label className="field-label" htmlFor="rate">Velocidade · {100 + draftVoice.rate}%</label>
+              <input id="rate" type="range" min="-20" max="20" step="5" value={draftVoice.rate}
+                onChange={event => setDraftVoice({ ...draftVoice, rate: Number(event.target.value) })} />
+              <p className="field-help">{draftVoice.voice === 'local'
+                ? 'Usa uma voz em português instalada no Windows, sem enviar o texto para síntese online.'
+                : 'O serviço de voz da Microsoft recebe o texto a ser falado. Se falhar, a Aurora tenta a voz do Windows.'}</p>
+              <button className="pet-voice-test" type="button" disabled={thinking} onClick={() => {
+                if (speechBusy) stopSpeech();
+                else {
+                  setNotice('');
+                  beginSpeech(draftVoice).update('Oi, eu sou a Aurora. Como foi seu dia? Se quiser, a gente pode conversar um pouco.', true);
+                }
+              }}>{speechBusy ? '■ Parar voz' : '▶ Testar voz'}</button>
+              {notice && <p role="status" className="field-help">{notice}</p>}
+              <button className="save-button" type="submit" disabled={saving}>
+                {saving ? 'Salvando…' : 'Salvar configurações'}
+              </button>
               <div className="modal-divider" />
               <div className="settings-bottom">
                 <div>
-                  <strong>Voz de anime da Aurora</strong>
-                  <p>A voz padrão é a Leticia Neural, uma voz feminina jovem, com pitch +42 Hz e fala 12% mais rápida. A voz é sintetizada online e precisa de internet.</p>
-                  <button className="pet-voice-test" type="button" onClick={() => void speak('Oii! Eu sou a Aurora! Hehehe! Vai demorar muito para me dar uma missão? Estou ficando entediada!')}>▶ Testar minha voz</button>
-                </div>
-                <div>
                   <strong>Visão e privacidade</strong>
-                  <p>A tela só é capturada quando você toca no botão de olho ou pede para analisar a tela. A imagem vai para o Ollama local no seu PC; não é enviada a uma API na nuvem.</p>
+                  <p>O botão de olho e pedidos de análise ou controle da tela enviam uma captura ao Ollama local. O reconhecimento do microfone pode usar um serviço online.</p>
                 </div>
                 <div>
                   <strong>Comandos disponíveis nesta versão</strong>
-                  <p>Você pode pedir para abrir Calculadora, Bloco de Notas, Explorador, Paint, Gerenciador de Tarefas, Ferramenta de Captura, Configurações, Câmera, sites, pesquisas na internet e pastas conhecidas. Também posso analisar sua tela e sugerir cliques, rolagem, digitação e atalhos; ações no PC sempre precisam de confirmação.</p>
+                  <p>Você pode pedir para abrir Calculadora, Bloco de Notas, Explorador, Paint, Gerenciador de Tarefas, Ferramenta de Captura, Configurações, Câmera, sites, pesquisas na internet e pastas conhecidas. Também posso analisar sua tela e sugerir cliques, rolagem, digitação e atalhos; o controle do mouse e do teclado exige sua confirmação.</p>
                 </div>
               </div>
 
-              <button className="save-button" type="submit" disabled={saving}>
-                {saving ? 'Salvando…' : 'Salvar modelo'}
-              </button>
             </form>
           </section>
         </div>

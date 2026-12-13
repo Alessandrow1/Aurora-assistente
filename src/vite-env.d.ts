@@ -9,13 +9,14 @@ declare global {
       getConfig: () => Promise<AuroraStatus & { model: string }>;
       checkOllama: () => Promise<AuroraStatus>;
       saveSettings: (payload: { model: string }) => Promise<{ model: string }>;
-      chat: (payload: { message: string; history: AuroraMessage[]; imageBase64?: string }, onChunk?: (content: string) => void) => Promise<{ text: string }>;
+      chat: (payload: { message: string; history: AuroraMessage[]; voice: boolean; think: boolean; allowAction: boolean; imageBase64?: string }, onChunk?: (content: string) => void) => Promise<{ text: string; truncated: boolean; fallback?: boolean }>;
       captureScreen: () => Promise<{ imageBase64: string; width: number; height: number; screenWidth: number; screenHeight: number }>;
       executeAction: (action: { type: 'click'; x: number; y: number; imageWidth: number; imageHeight: number } | { type: 'scroll'; x: number; y: number; delta: number; imageWidth: number; imageHeight: number } | { type: 'type'; text: string } | { type: 'key'; key: string }) => Promise<{ success: boolean; description: string }>; 
       openApp: (appId: string) => Promise<{ success: boolean; label: string }>;
       openFolder: (folderId: string) => Promise<{ success: boolean; label: string }>;
       openUrl: (url: string) => Promise<{ success: boolean }>;
-      speak: (text: string) => Promise<{ audioBase64: string; voice: string }>;
+      cancelChat: () => void;
+      speak: (payload: { text: string; voice: string; rate: number }) => Promise<{ audioBase64: string }>;
       minimize: () => void;
       close: () => void;
       version: () => Promise<string>;
