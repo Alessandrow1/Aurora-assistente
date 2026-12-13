@@ -86,28 +86,44 @@ async function readReply(body, onToken) {
   return { text: answer.trim(), truncated };
 }
 
-async function chat(url, options, signal, onToken) {
+async function chat(url, options, signal, onToken, thinkingTimeoutMs = 90000) {
   const request = buildRequest(options);
-  async function run() {
+  async function run(attemptSignal, emit) {
     const response = await fetch(url, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      signal, body: JSON.stringify(request),
+      signal: attemptSignal, body: JSON.stringify(request),
     });
     if (!response.ok) {
       const detail = await response.text().catch(() => '');
       throw new Error(`O Ollama retornou um erro (${response.status}). ${detail.slice(0, 240)}`);
     }
-    return readReply(response.body, onToken);
+    return readReply(response.body, emit);
   }
-  let reply = await run();
-  if (!reply.text && request.think) {
-    // A small model can spend the entire budget thinking.
-    request.think = false;
-    request.options.num_predict = 1024;
-    reply = await run();
+
+  if (request.think) {
+    // Reserve time for a direct reply on slower PCs. Once visible text starts,
+    // never restart the stream or play the same phrase twice.
+    const deadline = new AbortController();
+    const timer = setTimeout(() => deadline.abort(), thinkingTimeoutMs);
+    try {
+      const reply = await run(AbortSignal.any([signal, deadline.signal]), token => {
+        if (token.trim()) clearTimeout(timer);
+        onToken(token);
+      });
+      if (reply.text) return reply;
+    } catch (error) {
+      if (signal.aborted || !deadline.signal.aborted) throw error;
+    } finally {
+      clearTimeout(timer);
+    }
+    signal.throwIfAborted();
   }
+  const fallback = request.think;
+  request.think = false;
+  request.options.num_predict = 1024;
+  const reply = await run(signal, onToken);
   if (!reply.text) throw new Error('O modelo não respondeu. Tente reformular a pergunta.');
-  return reply;
+  return { ...reply, fallback };
 }
 
 module.exports = { buildRequest, readReply, chat };

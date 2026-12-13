@@ -160,6 +160,7 @@ export default function App() {
       if (id !== turn.current) return;
       let answer = response.text.trim();
       if (response.truncated) setNotice('A resposta atingiu o limite do modelo. Peça para continuar.');
+      else if (response.fallback) setNotice('O raciocínio excedeu o limite. Usei o modo rápido nesta resposta.');
       if (/(?:\bkkkk+\b|\bhaha+\b|\bhehe+\b|\brsrs+\b|😂|🤣)/i.test(answer)) setLaughing(true);
       const actionMatch = answer.match(/\[AURORA_ACTION\]\s*(\{[\s\S]*?\})\s*\[\/AURORA_ACTION\]/i);
       answer = answer.split(/\[AURORA_ACTION\]/i, 1)[0].trim();

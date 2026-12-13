@@ -53,7 +53,7 @@ test('retries only an empty thinking answer with thinking off', async t => {
     modes.push(think);
     return new Response(JSON.stringify({ message: { content: think ? '' : 'Resposta' }, done: true }));
   });
-  const result = await chat('http://localhost', { message: 'Quanto?', think: true }, undefined, () => {});
+  const result = await chat('http://localhost', { message: 'Quanto?', think: true }, new AbortController().signal, () => {});
   assert.equal(result.text, 'Resposta');
   assert.deepEqual(modes, [true, false]);
 });
@@ -61,4 +61,29 @@ test('retries only an empty thinking answer with thinking off', async t => {
 test('rejects unsupported voices and speeds before contacting the speech service', async () => {
   await assert.rejects(synthesize({ text: 'Oi', rate: 0, voice: 'unknown' }));
   await assert.rejects(synthesize({ text: 'Oi', rate: 21, voice: 'pt-BR-FranciscaNeural' }));
+});
+
+test('slow thinking switches to a direct answer once without leaking intermediate text', async t => {
+  const modes = [];
+  t.mock.method(global, 'fetch', async (_, { signal, body }) => {
+    const { think } = JSON.parse(body);
+    modes.push(think);
+    if (!think) return new Response('{"message":{"content":"Pronto."},"done":true}');
+    return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)));
+  });
+  const seen = [];
+  const reply = await chat('http://localhost', { message: 'Calcule', think: true }, new AbortController().signal, token => seen.push(token), 5);
+  assert.equal(reply.fallback, true);
+  assert.deepEqual(modes, [true, false]);
+  assert.deepEqual(seen, ['Pronto.']);
+});
+
+test('manual cancellation during thinking never triggers a second request', async t => {
+  const stop = new AbortController();
+  const fn = t.mock.method(global, 'fetch', async (_, { signal }) => {
+    stop.abort();
+    signal.throwIfAborted();
+  });
+  await assert.rejects(chat('http://localhost', { message: 'Calcule', think: true }, stop.signal, () => {}), { name: 'AbortError' });
+  assert.equal(fn.mock.callCount(), 1);
 });

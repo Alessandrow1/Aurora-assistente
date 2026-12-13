@@ -25,7 +25,7 @@ Versão 0.4.0: personagem 3D flutuante, animações expressivas, voz ajustável 
 
 - **Fala automática** começa a preparar a voz assim que há uma frase completa. A próxima frase pode ser preparada durante a reprodução. Blocos de código, URLs e emojis ficam no chat.
 - **Parar** interrompe a resposta e a reprodução. **Limpar** também desliga o microfone e apaga o histórico da sessão. A Aurora usa até dez trocas recentes, com um limite de texto menor ao analisar imagens. As capturas não voltam nas próximas mensagens.
-- **Pensar mais** ativa o raciocínio do Qwen para pedidos como comparar opções ou resolver um problema em etapas. Pode levar minutos em CPUs mais lentas. Se o modelo gastar o limite sem responder, a Aurora tenta uma vez no modo rápido.
+- **Pensar mais** ativa o raciocínio do Qwen para pedidos como comparar opções ou resolver um problema em etapas. Se o modelo gastar o limite de tokens ou passar 90 segundos sem começar a responder, a Aurora tenta uma vez no modo rápido.
 - **Microfone** agrupa trechos próximos da sua fala. A escuta pausa enquanto a Aurora responde e volta ao terminar. Use **Parar** se quiser tomar a palavra antes. A disponibilidade do reconhecimento depende do Chromium e das permissões do Windows.
 
 Em **Configurações**, escolha a voz, ajuste a velocidade de 80% a 120%, clique em **Testar voz** e salve. A voz padrão é Francisca, com tom neutro e velocidade de 100%. As opções online usam o pacote comunitário `node-edge-tts` e dependem da disponibilidade do serviço da Microsoft. Se ele falhar, a Aurora tenta usar uma voz local em português pelo restante da resposta. Instale uma voz em português nas configurações de fala do Windows para usar essa alternativa.
